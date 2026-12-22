@@ -1,0 +1,13 @@
+{
+  "name": "Green Valley Resort",
+  "location": "Rishikesh, Uttarakhand",
+  "checkIn": "2:00 PM",
+  "checkOut": "11:00 AM",
+  "rooms": [
+    { "type": "Deluxe Room", "pricePerNight": 3500, "maxGuests": 2 },
+    { "type": "Family Suite", "pricePerNight": 6000, "maxGuests": 4 },
+    { "type": "River View Cottage", "pricePerNight": 8000, "maxGuests": 3 }
+  ],
+  "amenities": ["Swimming pool", "Restaurant", "Free Wi-Fi", "Free parking", "Spa"],
+  "policies": ["Breakfast included", "Free cancellation up to 48 hours before check-in"]
+}
