@@ -1,9 +1,23 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 
-const LABELS = {
-  name: "Name", checkIn: "Check-in", checkOut: "Check-out", guests: "Guests",
-  roomType: "Room", phone: "Phone", specialRequest: "Special request",
+const UI = {
+  en: {
+    subtitle: "AI receptionist, Rishikesh",
+    speak: "🎤 Speak", listening: "Listening...", newCall: "New call", send: "Send",
+    empty: "Press Speak or type your question.", placeholder: "Type your question",
+    typing: "Typing...", error: "Sorry, something went wrong. Please try again.",
+    title: "Booking request", chrome: "Please use Google Chrome.", mic: "Mic error: ",
+    labels: { name: "Name", checkIn: "Check-in", checkOut: "Check-out", guests: "Guests", roomType: "Room", phone: "Phone", specialRequest: "Special request" },
+  },
+  hi: {
+    subtitle: "AI रिसेप्शनिस्ट, ऋषिकेश",
+    speak: "🎤 बोलिए", listening: "सुन रही हूँ...", newCall: "नई call", send: "भेजें",
+    empty: "बोलिए दबाइए या अपना सवाल type कीजिए।", placeholder: "अपना सवाल लिखिए",
+    typing: "लिख रही हूँ...", error: "माफ़ कीजिए, कुछ गड़बड़ हुई। दोबारा कोशिश कीजिए।",
+    title: "Booking request", chrome: "कृपया Google Chrome इस्तेमाल करें।", mic: "Mic error: ",
+    labels: { name: "नाम", checkIn: "Check-in", checkOut: "Check-out", guests: "Guests", roomType: "Room", phone: "Phone", specialRequest: "खास अनुरोध" },
+  },
 };
 
 export default function Home() {
@@ -16,6 +30,7 @@ export default function Home() {
   const end = useRef(null);
   const call = useRef(null);
   const mic = useRef(null);
+  const t = UI[lang];
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: "nearest" });
@@ -30,7 +45,7 @@ export default function Home() {
     window.speechSynthesis.speak(u);
   }
 
-    async function send(input) {
+  async function send(input) {
     if (!input.trim() || busy) return;
     const next = [...messages, { role: "user", content: input }];
     setMessages(next);
@@ -54,7 +69,7 @@ export default function Home() {
     } catch (err) {
       if (call.current !== controller) return;
       console.warn(err);
-      setMessages([...next, { role: "assistant", content: "Sorry, something went wrong. Please try again." }]);
+      setMessages([...next, { role: "assistant", content: t.error }]);
     } finally {
       clearTimeout(timer);
     }
@@ -63,19 +78,19 @@ export default function Home() {
 
   function listen() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) return alert("Please use Google Chrome.");
+    if (!SR) return alert(t.chrome);
     window.speechSynthesis.cancel();
     const rec = new SR();
     mic.current = rec;
     rec.lang = lang === "hi" ? "hi-IN" : "en-IN";
     rec.onresult = (e) => send(e.results[0][0].transcript);
-    rec.onerror = (e) => alert("Mic error: " + e.error);
+    rec.onerror = (e) => e.error !== "aborted" && alert(t.mic + e.error);
     rec.onend = () => setListening(false);
     setListening(true);
     rec.start();
   }
 
-    function reset() {
+  function reset() {
     call.current?.abort();
     call.current = null;
     mic.current?.abort();
@@ -94,21 +109,21 @@ export default function Home() {
     <div style={{ minHeight: "100vh", background: "#f0f4f1", color: "#14201a", padding: 16 }}>
       <main style={{ maxWidth: 640, margin: "0 auto" }}>
         <h1 style={{ marginBottom: 4 }}>Green Valley Resort</h1>
-        <p style={{ marginBottom: 12 }}>AI receptionist, Rishikesh</p>
+        <p style={{ marginBottom: 12 }}>{t.subtitle}</p>
 
         <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
-          <select value={lang} onChange={(e) => setLang(e.target.value)} style={{ padding: 10, borderRadius: 8 }}>
+          <select value={lang} onChange={(e) => { reset(); setLang(e.target.value); }} style={{ padding: 10, borderRadius: 8 }}>
             <option value="hi">हिन्दी</option>
             <option value="en">English</option>
           </select>
           <button onClick={listen} disabled={busy || listening} style={button}>
-            {listening ? "Listening..." : "🎤 Speak"}
+            {listening ? t.listening : t.speak}
           </button>
-          <button onClick={reset} style={{ ...button, background: "#6b7280" }}>New call</button>
+          <button onClick={reset} style={{ ...button, background: "#6b7280" }}>{t.newCall}</button>
         </div>
 
         <div style={{ ...card, height: 360, overflowY: "auto" }}>
-          {messages.length === 0 && <p>Speak दबाइए या अपना सवाल type कीजिए।</p>}
+          {messages.length === 0 && <p>{t.empty}</p>}
           {messages.map((m, i) => (
             <div key={i} style={{ textAlign: m.role === "user" ? "right" : "left", margin: "8px 0" }}>
               <span style={{ display: "inline-block", maxWidth: "80%", padding: "8px 12px", borderRadius: 12, textAlign: "left", background: m.role === "user" ? "#dcfce7" : "#eef2f7" }}>
@@ -116,7 +131,7 @@ export default function Home() {
               </span>
             </div>
           ))}
-          {busy && <p>Typing...</p>}
+          {busy && <p>{t.typing}</p>}
           <div ref={end} />
         </div>
 
@@ -125,16 +140,16 @@ export default function Home() {
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && send(text)}
-            placeholder="Type your question"
-            style={{ flex: 1, padding: 10, borderRadius: 8, border: "1px solid #cbd5e1", background: "#fff", color: "#14201a" }}
+            placeholder={t.placeholder}
+            style={{ flex: 1, minWidth: 0, padding: 10, borderRadius: 8, border: "1px solid #cbd5e1", background: "#fff", color: "#14201a" }}
           />
-          <button onClick={() => send(text)} style={button}>Send</button>
+          <button onClick={() => send(text)} style={button}>{t.send}</button>
         </div>
 
         {Object.values(booking).some(Boolean) && (
           <div style={card}>
-            <h3>Booking request</h3>
-            {Object.entries(LABELS).map(([k, label]) => (
+            <h3>{t.title}</h3>
+            {Object.entries(t.labels).map(([k, label]) => (
               <p key={k}><b>{label}:</b> {booking[k] || "-"}</p>
             ))}
           </div>
