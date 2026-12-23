@@ -1,84 +1,83 @@
 import hotel from "../../hotel.json";
 
-const ORDER = ["name", "checkIn", "checkOut", "guests", "roomType", "phone"];
-const rooms = hotel.rooms.map((r) => r.type);
-
-const QUESTIONS = {
-  name: ["May I have your name?", "आपका नाम क्या है?"],
-  checkIn: ["Which date will you check in?", "आप किस date को check-in करेंगे?"],
-  checkOut: ["Which date will you check out?", "आप किस date को check-out करेंगे?"],
-  guests: ["How many guests will stay?", "कितने guests रहेंगे?"],
-  roomType: [`Which room would you like: ${rooms.join(", ")}?`, `कौन सा room चाहिए: ${rooms.join(", ")}?`],
-  phone: ["Please tell me your 10 digit mobile number.", "अपना 10 digit mobile number बताइए।"],
-};
-
-const addDays = (date, n) => {
-  const d = new Date(date + "T00:00:00Z");
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
-};
-
-function validate(b, say, today) {
-  const largest = Math.max(...hotel.rooms.map((r) => r.maxGuests));
-  if (b.guests > largest) {
-    delete b.guests;
-    return say(`One room fits at most ${largest} guests. How many will stay in this room?`,
-               `एक room में ज़्यादा से ज़्यादा ${largest} guests रह सकते हैं। इस room में कितने रहेंगे?`);
-  }
-  const room = hotel.rooms.find((r) => r.type === b.roomType);
-  if (room && b.guests > room.maxGuests) {
-    delete b.roomType;
-    const fits = hotel.rooms.filter((r) => r.maxGuests >= b.guests).map((r) => r.type);
-    return say(`${room.type} allows only ${room.maxGuests} guests. You can choose ${fits.join(" or ")}.`,
-               `${room.type} में सिर्फ ${room.maxGuests} guests रह सकते हैं। आप ${fits.join(" या ")} ले सकते हैं।`);
-  }
-  if (b.checkIn && b.checkIn < today) {
-    delete b.checkIn;
-    delete b.checkOut;
-    return say("That date has passed. Which date will you check in?", "वो date निकल चुकी है। किस date को check-in करेंगे?");
-  }
-  if (b.checkIn && b.checkOut && b.checkOut <= b.checkIn) {
-    delete b.checkOut;
-    return say("Check-out must be after check-in. Which date will you check out?", "Check-out, check-in के बाद होना चाहिए। किस date को check-out करेंगे?");
-  }
-  if (b.phone) {
-    const digits = String(b.phone).replace(/\D/g, "").replace(/^91(?=\d{10}$)/, "");
-    if (digits.length !== 10) {
-      delete b.phone;
-      return say("Please tell me a 10 digit mobile number.", "कृपया 10 digit का mobile number बताइए।");
-    }
-    b.phone = digits;
-  }
-  return null;
-}
-
 const MODELS = [
-  { model: "openai/gpt-oss-20b", reasoning_effort: "low" },
   { model: "openai/gpt-oss-120b", reasoning_effort: "low" },
+  { model: "openai/gpt-oss-20b", reasoning_effort: "low" },
   { model: "qwen/qwen3.8-27b", reasoning_effort: "none" },
 ];
 
-async function extract(system, user) {
+const str = { type: "string" };
+const tool = (name, description, properties) => ({
+  type: "function",
+  function: { name, description, parameters: { type: "object", properties } },
+});
+const TOOLS = [
+  tool("update_booking", "Save any booking detail the guest gave or changed. Returns problems, missing details and price.", {
+    name: str, checkIn: { ...str, description: "YYYY-MM-DD" }, checkOut: { ...str, description: "YYYY-MM-DD" },
+    guests: { type: "integer" }, roomList: { type: "array", items: { ...str, enum: hotel.rooms.map((r) => r.type) }, description: "One entry per room. Two cottages means the name twice." }, phone: str, specialRequest: str,
+  }),
+  tool("send_request", "Send the booking request. Only after you read back the summary and the guest said yes.", {}),
+];
+
+const NEEDED = ["name", "checkIn", "checkOut", "guests", "roomType", "phone"];
+
+function updateBooking(b, args, today) {
+  const problems = [];
+  for (const [k, v] of Object.entries(args)) if (v) b[k] = v;
+  delete b.sent;
+  for (const k of ["checkIn", "checkOut"]) {
+    if (b[k] && (!/^\d{4}-\d{2}-\d{2}$/.test(b[k]) || b[k] < today)) {
+      delete b[k];
+      problems.push(`${k} is invalid or in the past`);
+    }
+  }
+  if (b.checkIn && b.checkOut && b.checkOut <= b.checkIn) {
+    delete b.checkOut;
+    problems.push("check-out must be after check-in");
+  }
+  let chosen = (b.roomList || []).map((t) => hotel.rooms.find((r) => r.type === t)).filter(Boolean);
+  const capacity = chosen.reduce((sum, r) => sum + r.maxGuests, 0);
+  delete b.roomType;
+  if (chosen.length && b.guests > capacity) {
+    delete b.roomList;
+    chosen = [];
+    problems.push(`those rooms fit only ${capacity} guests`);
+  }
+  if (chosen.length) {
+    const count = {};
+    for (const r of chosen) count[r.type] = (count[r.type] || 0) + 1;
+    b.roomType = Object.entries(count).map(([type, n]) => `${n} x ${type}`).join(", ");
+  }
+  if (b.phone) {
+    const digits = String(b.phone).replace(/\D/g, "").replace(/^91(?=\d{10}$)/, "");
+    if (digits.length === 10) b.phone = digits;
+    else {
+      delete b.phone;
+      problems.push("phone must have 10 digits");
+    }
+  }
+  const nights = b.checkIn && b.checkOut ? (Date.parse(b.checkOut) - Date.parse(b.checkIn)) / 86400000 : 0;
+  const perNight = chosen.reduce((sum, r) => sum + r.pricePerNight, 0);
+  return {
+    saved: b,
+    problems,
+    missing: NEEDED.filter((k) => !b[k]),
+    totalPrice: perNight && nights ? perNight * nights : null,
+  };
+}
+
+async function askModel(messages) {
   let lastError;
   for (const settings of MODELS) {
     try {
       const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          ...settings,
-          messages: [{ role: "system", content: system }, { role: "user", content: user }],
-          temperature: 0,
-          max_completion_tokens: 1500,
-        }),
+        headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ ...settings, messages, tools: TOOLS, temperature: 0.3, max_completion_tokens: 1000 }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error?.message || "Groq error");
-      const raw = data.choices[0].message.content;
-      return JSON.parse(raw.slice(raw.indexOf("{"), raw.indexOf("}") + 1));
+      return data.choices[0].message;
     } catch (err) {
       lastError = err;
       console.warn(settings.model, "failed:", err.message);
@@ -87,61 +86,76 @@ async function extract(system, user) {
   throw lastError;
 }
 
+function clean(text = "") {
+  let s = text.split(/User has/i)[0];
+  const q = s.indexOf("?");
+  if (q >= 0) s = s.slice(0, q + 1);
+  return s.trim();
+}
+
 export async function POST(req) {
   try {
     const { messages, lang, booking: saved = {} } = await req.json();
-    const say = (en, hi) => (lang === "hi" ? hi : en);
     const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-    const last = String(messages.at(-1).content).slice(0, 500);
-    const asked = messages.at(-2)?.content || "";
-    const wasComplete = ORDER.every((k) => saved[k]);
+    const weekday = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long" });
+    const booking = { ...saved };
+    const wasComplete = NEEDED.every((k) => saved[k]);
 
-    const system = `You extract hotel booking details from the guest's latest message.
+    const system = `You are Priya, a warm, experienced receptionist at ${hotel.name}, talking to a guest on a call.
+Today is ${weekday}, ${today}.
 Hotel data: ${JSON.stringify(hotel)}
-Dates: today (आज) ${today}, tomorrow (कल) ${addDays(today, 1)}, day after (परसों) ${addDays(today, 2)}.
-Return one flat JSON object, no nesting, with only the keys that apply:
-name, checkIn (YYYY-MM-DD), checkOut (YYYY-MM-DD), nights (number, if they say how many days they stay), guests (number), roomType (exactly one of: ${rooms.join(", ")}), phone (digits), specialRequest (requested times or other needs),
-confirmed (true only if the receptionist asked to confirm and the guest agreed),
-answer (only if the guest asked a question: a one sentence answer from hotel data, in ${say("English", "simple Hindi in Devanagari")}).`;
+Booking so far: ${JSON.stringify(booking)}
+How to talk:
+- You are a woman, so use feminine Hindi verbs like समझ गई.
+- A guest can book more than one room; save every room in roomList.
+- ${lang === "hi" ? "Speak natural everyday Hindi in Devanagari, mixing common English words as Indians do." : "Speak natural, friendly English."}
+- 1 to 3 short spoken sentences. No lists, symbols or markdown.
+- Understand what the guest means from the whole conversation. Answer their question first.
+- Give advice: suggest a room that suits their group, budget and occasion, and say why.
+- Ask at most one thing at a time, in your own words. Do not repeat a question the same way.
+- Use only the hotel data. Never invent prices, offers or availability.
+- Never assume dates, number of nights or other details the guest did not say. Ask instead.
+- Write only your next turn, then stop and wait for the guest.
+- Call update_booking whenever the guest gives or changes a detail.
+- When nothing is missing, summarise with the total price and ask if you should send it.
+- A sent request is not a confirmed booking; the team will call.`;
 
-    const out = await extract(system, `Receptionist asked: ${asked}\nGuest said: ${last}`);
-    if (!out) {
-      return Response.json({ reply: say("Sorry, please say that again.", "माफ़ कीजिए, दोबारा बोलिए।"), booking: saved });
-    }
+    const chat = [
+      { role: "system", content: system },
+      ...messages.slice(-20).map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content).slice(0, 500) })),
+    ];
 
-    const b = { ...saved };
-    const mayChangeName = !saved.name || /नाम|naam|name/i.test(last);
-    if (out.name && mayChangeName && !String(out.name).includes(hotel.name)) b.name = String(out.name);
-    if (out.phone) b.phone = String(out.phone);
-    const hasTime = /\d{1,2}(:\d{2})?\s*(बजे|baje|am|pm)/i.test(last);
-    const field = /check-?out/i.test(asked) ? "Check-out" : /check-?in/i.test(asked) ? "Check-in" : "";
-    const extra = hasTime && field ? `${field}: ${last}` : String(out.specialRequest || "");
-    if (extra && !b.specialRequest?.includes(extra)) {
-      b.specialRequest = [b.specialRequest, extra].filter(Boolean).join(", ");
-    }
-    for (const key of ["checkIn", "checkOut"]) {
-      if (/^\d{4}-\d{2}-\d{2}$/.test(out[key])) b[key] = out[key];
-    }
-    if (Number(out.guests) > 0) b.guests = Number(out.guests);
-    if (rooms.includes(out.roomType)) b.roomType = out.roomType;
-    if (b.checkIn && Number(out.nights) > 0 && Number(out.nights) <= 30) b.checkOut = addDays(b.checkIn, Number(out.nights));
-
-    let reply = validate(b, say, today);
-    if (!reply) {
-      const missing = ORDER.find((k) => !b[k]);
-      if (missing) {
-        reply = say(...QUESTIONS[missing]);
-      } else if (wasComplete && out.confirmed === true) {
-        reply = say("Your booking request is received. Our team will call you.", "आपकी booking request मिल गई है। हमारी team आपको call करेगी।");
-      } else {
-        reply = say(
-          `${b.name}, ${b.roomType} for ${b.guests} guests, ${b.checkIn} to ${b.checkOut}, phone ${b.phone}. Should I send this request?`,
-          `${b.name}, ${b.guests} guests के लिए ${b.roomType}, ${b.checkIn} से ${b.checkOut} तक, phone ${b.phone}। क्या मैं request भेज दूँ?`
-        );
+    for (let step = 0; step < 4; step++) {
+      const msg = await askModel(chat);
+            if (!msg.tool_calls?.length) {
+                let reply = clean(msg.content) || (lang === "hi" ? "माफ़ कीजिए, दोबारा बताइए?" : "Sorry, could you say that again?");
+        if (!booking.sent && /भेज (दी|दिया)|has been sent|have sent/i.test(reply)) {
+          reply = lang === "hi" ? "Request अभी भेजी नहीं गई है। क्या मैं details एक बार दोहरा दूँ?" : "The request is not sent yet. Shall I go over the details once?";
+        }
+        return Response.json({ reply, booking });
       }
-      if (out.answer) reply = `${out.answer} ${reply}`;
+
+      chat.push({ role: "assistant", content: msg.content || "", tool_calls: msg.tool_calls });
+      for (const call of msg.tool_calls) {
+        let result;
+        try {
+          const args = JSON.parse(call.function.arguments || "{}");
+          if (call.function.name === "update_booking") {
+            result = updateBooking(booking, args, today);
+          } else if (wasComplete && NEEDED.every((k) => booking[k])) {
+            booking.sent = true;
+            console.log("Booking request:", booking);
+            result = { sent: true };
+          } else {
+            result = { sent: false, reason: "Read back the summary and wait for the guest to say yes." };
+          }
+        } catch {
+          result = { error: "Invalid arguments" };
+        }
+        chat.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
+      }
     }
-    return Response.json({ reply, booking: b });
+    throw new Error("Too many tool steps");
   } catch (err) {
     console.error(err);
     return Response.json({ error: err.message }, { status: 500 });
