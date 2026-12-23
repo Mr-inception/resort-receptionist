@@ -36,13 +36,32 @@ export default function Home() {
     end.current?.scrollIntoView({ block: "nearest" });
   }, [messages, busy]);
 
-  function speak(line) {
+    const player = useRef(null);
+  const turn = useRef(0);
+
+  function stopVoice() {
+    turn.current++;
+    player.current?.pause();
     window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(line);
-    u.lang = lang === "hi" ? "hi-IN" : "en-IN";
-    const voice = window.speechSynthesis.getVoices().find((v) => v.lang.replace("_", "-") === u.lang);
-    if (voice) u.voice = voice;
-    window.speechSynthesis.speak(u);
+  }
+
+  async function speak(line) {
+    stopVoice();
+    const id = turn.current;
+    try {
+      const res = await fetch("/api/tts", { method: "POST", body: JSON.stringify({ text: line, lang }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      if (id !== turn.current) return;
+      player.current = new Audio("data:audio/mpeg;base64," + data.audio);
+      await player.current.play();
+    } catch (err) {
+      console.warn(err);
+      if (id !== turn.current) return;
+      const u = new SpeechSynthesisUtterance(line);
+      u.lang = lang === "hi" ? "hi-IN" : "en-IN";
+      window.speechSynthesis.speak(u);
+    }
   }
 
   async function send(input) {
